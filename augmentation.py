@@ -8,7 +8,6 @@ from PIL import Image, ImageEnhance, ImageFilter
 
 
 def normalize_keys(obj: Any) -> Any:
-    """Рекурсивно убирает пробелы в ключах словарей."""
     if isinstance(obj, dict):
         return {k.strip(): normalize_keys(v) for k, v in obj.items()}
     if isinstance(obj, list):
@@ -17,7 +16,6 @@ def normalize_keys(obj: Any) -> Any:
 
 
 def item_keys(data: dict) -> List[str]:
-    """Возвращает все ключи-предметы (item1, item2, item3, ...) в числовом порядке."""
     keys = [k for k in data
             if isinstance(k, str) and k.startswith("item") and isinstance(data[k], dict)]
     def sort_key(k):
@@ -31,7 +29,6 @@ def mat_identity() -> List[List[float]]:
 
 
 def mat_mul(a: List[List[float]], b: List[List[float]]) -> List[List[float]]:
-    """Композиция a∘b: сначала применяется b, затем a."""
     out = mat_identity()
     for i in range(2):
         for j in range(3):
@@ -174,7 +171,6 @@ def filter_data(data: dict) -> dict:
 
 
 def build_geometry(W: int, H: int) -> Tuple[List[List[float]], List[str]]:
-    """Случайно комбинирует геометрические аугментации в одну аффинную матрицу."""
     m = mat_identity()
     used = []
     if random.random() < 0.5:
