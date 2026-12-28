@@ -1,10 +1,3 @@
-# -*- coding: utf-8 -*-
-"""
-Аугментация Life Expectancy (WHO): шумовые преобразования (jittering) + TVAE (SDV).
-Синтетика генерируется ТОЛЬКО из train-части -> в тесте только реальные данные (без утечки).
-Объём синтетики: 3000 строк >= 100% от исходных 2938.
-Совместимо с SDV 1.x (>=1.15) и 2.x.
-"""
 import inspect
 import random
 import numpy as np
@@ -23,35 +16,29 @@ random.seed(SEED); np.random.seed(SEED); torch.manual_seed(SEED)
 
 CSV_PATH    = "Life Expectancy Data.csv"
 TARGET      = "Life expectancy"
-N_NOISE     = 1500        # шумовая аугментация
-N_TVAE      = 1500        # TVAE-генерация (итого 3000 ~ 102% от 2938)
-NOISE_SCALE = 0.03        # sigma шума = 3% от std признака
-EPOCHS      = 300         # для черновых прогонов можно 100-150
+N_NOISE     = 1500
+N_TVAE      = 1500
+NOISE_SCALE = 0.03
+EPOCHS      = 300
 TEST_SIZE   = 0.2
 
-# Сильно скошенные колонки -> log1p на время генерации (обратно через expm1)
 LOG_COLS = ["infant deaths", "under-five deaths", "Measles", "HIV/AIDS",
             "GDP", "Population", "percentage expenditure"]
-# Целочисленные по смыслу величины -> округляем до int
 INT_COLS = ["Adult Mortality", "infant deaths", "under-five deaths", "Measles",
             "Hepatitis B", "Polio", "Diphtheria", "Population"]
-# Точность как в исходных данных
 DECIMALS = {"Life expectancy": 1, "BMI": 1, "thinness 1-19 years": 1,
             "thinness 5-9 years": 1, "Schooling": 1, "HIV/AIDS": 1,
             "Alcohol": 2, "Total expenditure": 2,
             "Income composition of resources": 3}
 
-# ---------- 1. Загрузка и очистка имён колонок (в CSV есть лишние пробелы) ----------
 df = pd.read_csv(CSV_PATH)
 df.columns = df.columns.str.strip().str.replace(r"\s+", " ", regex=True)
 print("Исходные данные:", df.shape)
 
-# ---------- 2. Train/test split: тест — только реальные данные ----------
 train_raw, test_raw = train_test_split(df, test_size=TEST_SIZE, random_state=SEED)
 train_raw = train_raw.reset_index(drop=True)
 test_raw  = test_raw.reset_index(drop=True)
 
-# ---------- 3. Импутация пропусков: медианы считаются ТОЛЬКО по train ----------
 NUM_COLS = [c for c in df.columns if c not in ("Country", "Year", "Status")]
 country_med = train_raw.groupby("Country")[NUM_COLS].median()
 global_med  = train_raw[NUM_COLS].median()
@@ -59,28 +46,25 @@ global_med  = train_raw[NUM_COLS].median()
 def impute(frame: pd.DataFrame) -> pd.DataFrame:
     out = frame.copy()
     for col in NUM_COLS:
-        by_country = out["Country"].map(country_med[col])              # медиана по стране
-        out[col] = out[col].fillna(by_country).fillna(global_med[col]) # fallback — общая медиана
+        by_country = out["Country"].map(country_med[col])              
+        out[col] = out[col].fillna(by_country).fillna(global_med[col]) 
     return out
 
-train = impute(train_raw).drop(columns="Country")  # Country — идентификатор, не генерируем
+train = impute(train_raw).drop(columns="Country") 
 test  = impute(test_raw).drop(columns="Country")
 assert not train.isna().any().any() and not test.isna().any().any()
 
-LO = train[NUM_COLS].min()     # допустимые границы значений — из реального train
+LO = train[NUM_COLS].min()     
 HI = train[NUM_COLS].max()
 
-# ---------- 4. Рабочее пространство генерации: log1p для скошенных колонок ----------
 train_work = train.copy()
 train_work[LOG_COLS] = np.log1p(train_work[LOG_COLS])
 
-# ---------- 5. Общая постобработка: обратный log, клиппинг, округления, согласованность ----------
 def postprocess(gen: pd.DataFrame) -> pd.DataFrame:
     out = gen.copy()
     out[LOG_COLS] = np.expm1(out[LOG_COLS])
     for col in NUM_COLS:
         out[col] = out[col].clip(LO[col], HI[col])
-    # смертность до 5 лет включает младенческую -> восстанавливаем согласованность
     out["under-five deaths"] = np.maximum(out["under-five deaths"], out["infant deaths"])
     for col in INT_COLS:
         out[col] = out[col].round().astype(int)
@@ -90,50 +74,45 @@ def postprocess(gen: pd.DataFrame) -> pd.DataFrame:
     out["Status"] = out["Status"].astype(str)
     return out[train.columns]
 
-# ---------- 6. Шумовая аугментация: копия реальной строки + N(0, (0.03*std)^2) ----------
 rng = np.random.default_rng(SEED)
 def make_noise(n: int) -> pd.DataFrame:
     parents = train_work.iloc[rng.integers(0, len(train_work), n)].reset_index(drop=True)
     noisy = parents.copy()
     sigma = NOISE_SCALE * train_work[NUM_COLS].std(ddof=0)
-    for col in NUM_COLS:                     # Year/Status не шумим — копируем от родителя
+    for col in NUM_COLS:      
         if sigma[col] > 0:
             noisy[col] = parents[col] + rng.normal(0.0, sigma[col], n)
     return postprocess(noisy)
 
 syn_noise = make_noise(N_NOISE)
 
-# ---------- 7. TVAE (обучение на train_work, генерация n строк) ----------
-# ---------- 7. TVAE (обучение на train_work, генерация n строк) ----------
 def make_tvae(n: int):
     table_name = "life_expectancy"
-    # метаданные и формат входа fit отличаются в SDV 1.x и 2.x
-    if hasattr(Metadata, "detect_from_dataframe"):                      # SDV 1.x
+    if hasattr(Metadata, "detect_from_dataframe"):
         metadata = Metadata.detect_from_dataframe(data=train_work)
-        fit_data = train_work                                           # 1.x: просто DataFrame
-    else:                                                               # SDV 2.x
+        fit_data = train_work
+    else:
         metadata = Metadata.detect_from_dataframes(
             data={table_name: train_work}, infer_keys=None)
-        fit_data = {table_name: train_work}                             # 2.x: словарь {таблица: df}
-    metadata.update_column(column_name="Year", sdtype="categorical")    # год — категория
+        fit_data = {table_name: train_work}
+    metadata.update_column(column_name="Year", sdtype="categorical")
 
     params = dict(epochs=EPOCHS, batch_size=500, verbose=True,
                   enforce_min_max_values=True, enforce_rounding=True)
     if "enable_gpu" in inspect.signature(TVAESynthesizer.__init__).parameters:
-        params["enable_gpu"] = False        # SDV 2.x: принудительно CPU
+        params["enable_gpu"] = False
     else:
-        params["cuda"] = False              # SDV 1.x: принудительно CPU
+        params["cuda"] = False
     synth = TVAESynthesizer(metadata, **params)
     synth.fit(fit_data)
 
     sampled = synth.sample(num_rows=n)
-    if isinstance(sampled, dict):           # страховка: в 2.x sample может вернуть словарь
+    if isinstance(sampled, dict):
         sampled = next(iter(sampled.values()))
     return postprocess(sampled), synth
 
 syn_tvae, tvae_model = make_tvae(N_TVAE)
 
-# ---------- 8. Проверки корректности ----------
 syn_all = pd.concat([syn_noise, syn_tvae], ignore_index=True)
 assert len(syn_all) >= len(df), "Объём синтетики < 100% исходных данных"
 for name, part in [("noise", syn_noise), ("tvae", syn_tvae)]:
@@ -145,7 +124,6 @@ for name, part in [("noise", syn_noise), ("tvae", syn_tvae)]:
     assert set(part["Status"]).issubset(set(train["Status"]))
 print(f"OK: синтетики {len(syn_all)} строк ({len(syn_all)/len(df):.0%} от {len(df)} исходных)")
 
-# ---------- 9. Контроль качества синтетики ----------
 print("\nKS-тест (p-value): train vs синтетика, по колонкам")
 ks = pd.DataFrame({
     "noise": {c: ks_2samp(train[c], syn_noise[c]).pvalue for c in NUM_COLS},
@@ -158,7 +136,6 @@ for name, part in [("noise", syn_noise), ("tvae", syn_tvae)]:
     diff = np.linalg.norm(corr_train - part[NUM_COLS].corr().to_numpy(), ord="fro")
     print(f"||corr_train - corr_{name}||_F = {diff:.3f}")
 
-# Проверка "запоминания": расстояние до ближайшей реальной строки (стандартизованные признаки)
 mu = train[NUM_COLS].mean()
 sd = train[NUM_COLS].std(ddof=0).replace(0, 1)
 nn = NearestNeighbors(n_neighbors=1).fit(((train[NUM_COLS] - mu) / sd).to_numpy())
