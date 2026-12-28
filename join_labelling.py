@@ -1,18 +1,3 @@
-# -*- coding: utf-8 -*-
-"""
-labelling_all.json (Label Studio, 2+ аннотатора) -> итоговая разметка формата DeepFashion2.
-
-Подход:
-  - source            : случайно среди аннотаторов изображения;
-  - остальная разметка: целиком и без изменений от ОДНОГО случайного аннотатора
-                        (рамки, все полигоны вещей, категории, метки);
-  - полигон принадлежит вещи по ИЕРАРХИЧЕСКОЙ вложенности (цепочка parentID до рамки,
-                        включая полигоны в полигонах);
-  - полигон БЕЗ привязки (сирота) не отбрасывается: присваивается вещи по типу и геометрии;
-  - если у выбранного аннотатора нет ни одной вещи с полигонами — берётся другой аннотатор;
-  - вещи без полигонов в выход не попадают (no_poly_report.txt);
-  - низкая согласованность аннотаторов -> только отчёт (low_agreement_report.txt).
-"""
 import os, re, csv, json, math, random
 from collections import Counter, defaultdict
 from urllib.parse import urlparse, parse_qs, unquote
@@ -20,9 +5,9 @@ import numpy as np
 from shapely.geometry import Polygon as ShPoly
 
 INPUT="labelling_all.json"; OUT_DIR="merged_ann"
-LOW_AGREE_THR=0.7        # порог IoU объединений масок для отчёта о низкой согласованности
-POLY_ASSIGN_MIN=0.5      # доля площади полигона-сироты внутри рамки для пристыковки
-NO_POLY_POLICY="drop"    # "drop" — исключать вещи без полигонов; "bbox" — полигон=рамка
+LOW_AGREE_THR=0.7
+POLY_ASSIGN_MIN=0.5
+NO_POLY_POLICY="drop"  
 SEED=42; NAME_MARKER="add_data"; INT_COORDS=True
 PRINT_STATS=True
 STATS_FILE="stats.txt"; STATS_CSV="stats.csv"
@@ -85,7 +70,6 @@ def bbox_geom(o):
     b=o["bbox"]
     return ShPoly([(b[0],b[1]),(b[2],b[1]),(b[2],b[3]),(b[0],b[3])])
 
-# ---------- пристыковка полигона-сироты к вещи по типу и геометрии ----------
 def assign_orphan(pg, cat, objs):
     if pg is None or pg.is_empty or pg.area<=0: return None
     cands=[]
@@ -93,20 +77,20 @@ def assign_orphan(pg, cat, objs):
         try: cont=pg.intersection(bbox_geom(o)).area/pg.area
         except Exception: cont=0.0
         cands.append((bid,cont,o["category"]))
-    good=[c for c in cands if c[1]>=POLY_ASSIGN_MIN]          # 1) полигон внутри рамки
+    good=[c for c in cands if c[1]>=POLY_ASSIGN_MIN]        
     if good:
         same=[c for c in good if c[2]==cat]
         return max((same or good),key=lambda c:c[1])[0]
-    same_ov=[c for c in cands if c[2]==cat and c[1]>0]        # 2) тот же тип с пересечением
+    same_ov=[c for c in cands if c[2]==cat and c[1]>0]     
     if same_ov: return max(same_ov,key=lambda c:c[1])[0]
-    same=[bid for bid,o in objs.items() if o["category"]==cat]# 3) тот же тип по центру
+    same=[bid for bid,o in objs.items() if o["category"]==cat]
     if len(same)==1: return same[0]
     if same:
         cx,cy=pg.centroid.x,pg.centroid.y
         def cd(bid):
             b=objs[bid]["bbox"]; return (cx-(b[0]+b[2])/2)**2+(cy-(b[1]+b[3])/2)**2
         return min(same,key=cd)
-    ov=[c for c in cands if c[1]>0]                           # 4) любая рамка с пересечением
+    ov=[c for c in cands if c[1]>0]                       
     if ov: return max(ov,key=lambda c:c[1])[0]
     return None
 
@@ -119,7 +103,7 @@ def parse_annotation(ann):
         if "id" in r and r.get("parentID"):
             if r["id"] not in parent_of or r.get("type") in ("polygonlabels","rectanglelabels"):
                 parent_of[r["id"]]=r["parentID"]
-    orphan_map={}   # id полигона-сироты -> рамка, к которой пристыковали
+    orphan_map={}
     def root(rid):
         seen,cur=set(),rid
         while cur and cur not in seen:
@@ -140,7 +124,7 @@ def parse_annotation(ann):
             objs[r["id"]]={"bbox":pixel_bbox(r["value"],W,H),
                 "category":lab[0] if lab else None,"attrs":{},"polygons":[]}
     orphans=0
-    for r in res:   # полигоны: иерархия, иначе пристыковка по типу+геометрии
+    for r in res:   
         if r.get("from_name")=="segmentation" and r.get("type")=="polygonlabels":
             pts=pixel_poly(r["value"],r["original_width"],r["original_height"])
             if len(pts)<3: continue
@@ -198,8 +182,6 @@ def main():
         orph_total+=sum(p["orphans"] for p in parsed)
         ann[len(uniq)]+=1
 
-        # source — случайно; разметка — целиком от одного случайного аннотатора,
-        # но если у него нет ни одной вещи с полигонами — берём того, у кого есть
         sources=[p["source"] for p in parsed if p["source"]]
         source=random.choice(sources) if sources else "user"
         pick=random.randrange(len(parsed))
@@ -211,7 +193,6 @@ def main():
         chosen_by=uniq[pick].get("completed_by")
         taken[chosen_by]+=1
 
-        # согласованность (только для отчёта, на данные не влияет)
         geoms=[union_geom([p["pts"] for o in p_["objects"] for p in o["polygons"]]) for p_ in parsed]
         ious=[geom_iou(geoms[i],geoms[j]) for i in range(len(geoms)) for j in range(i+1,len(geoms))]
         counts=[len(p_["objects"]) for p_ in parsed]
