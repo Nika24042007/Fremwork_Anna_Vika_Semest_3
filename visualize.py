@@ -1,37 +1,25 @@
-# -*- coding: utf-8 -*-
-"""
-Визуализация итоговой разметки (json из merged_ann):
-  bbox        — контур (без заливки)
-  полигон     — полупрозрачная заливка + тонкий контур
-  цвет        — по типу вещи (category_id)
-
-Зависимости: pip install pillow
-"""
-
 import os
 import json
 import hashlib
 from collections import Counter
 from PIL import Image, ImageDraw, ImageFont
 
-# ============================== НАСТРОЙКИ ==============================
-ANN_DIR = "merged_ann"      # где лежат итоговые json
-IMG_DIR = "clothes_data"    # где лежат исходные изображения
-OUT_DIR = "vis"             # куда сохранять визуализации
+ANN_DIR = "merged_ann" 
+IMG_DIR = "clothes_data"  
+OUT_DIR = "vis"      
 
-ALPHA             = 90      # прозрачность заливки полигона: 0..255 (меньше = прозрачнее)
-DRAW_POLY_OUTLINE = True    # тонкий контур полигона поверх заливки
-DRAW_LABELS       = True    # подпись у каждого bbox
-DRAW_ATTRS        = True    # в подписи показывать scale/viewpoint/zoom_in/occlusion
-DRAW_HEADER       = True    # служебная строка сверху (имя, source, число вещей)
-DRAW_LEGEND       = False   # легенда цветов в левом нижнем углу
-OUT_EXT           = ".jpg"  # формат сохранения (".jpg" или ".png")
-LIMIT             = 0       # 0 = все файлы, иначе первые N
-ONLY_STEMS        = []      # например ["add_data_1", "add_data_093"]; пусто = все
+ALPHA             = 90  
+DRAW_POLY_OUTLINE = True 
+DRAW_LABELS       = True
+DRAW_ATTRS        = True
+DRAW_HEADER       = True
+DRAW_LEGEND       = False 
+OUT_EXT           = ".jpg" 
+LIMIT             = 0  
+ONLY_STEMS        = []  
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff"}
 
-# цвет на каждую категорию (DeepFashion2 category_id)
 PALETTE = {
     1:  (230, 25, 75),    # short sleeve top
     2:  (60, 180, 75),    # long sleeve top
@@ -47,7 +35,6 @@ PALETTE = {
     12: (150, 110, 255),  # vest dress
     13: (170, 110, 40),   # sling dress
 }
-# =======================================================================
 
 
 def load_font(size):
@@ -144,7 +131,6 @@ def visualize(img_path, ann_path, out_path):
         shapes.append((idx, it, color, polys))
     img = Image.alpha_composite(base, overlay)
 
-    # 2) контуры полигонов, рамки и подписи — поверх, непрозрачно
     d = ImageDraw.Draw(img)
     for idx, it, color, polys in shapes:
         if DRAW_POLY_OUTLINE:
@@ -186,7 +172,6 @@ def visualize(img_path, ann_path, out_path):
 def main():
     os.makedirs(OUT_DIR, exist_ok=True)
 
-    # индекс изображений: имя без расширения -> путь
     images = {}
     for f in os.listdir(IMG_DIR):
         stem, ext = os.path.splitext(f)
